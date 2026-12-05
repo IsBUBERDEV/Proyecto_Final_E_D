@@ -87,6 +87,7 @@ class App(ttk.Frame):
         panes = ttk.Panedwindow(network, orient="horizontal")
         panes.pack(fill="both", expand=True)
         self.view = NetworkView(panes, self.select)
+        ttk.Button(timeline, text="100 %", width=6, command=self.view.reset_view).pack(side="left", padx=2)
         side = ttk.Frame(panes, padding=(8, 0))
         panes.add(self.view, weight=3)
         panes.add(side, weight=1)

@@ -41,6 +41,18 @@ class NetworkView(ttk.Frame):
         self.canvas.bind("<Configure>", lambda _: self.draw())
         self.canvas.bind("<Motion>", self.on_hover)
         self.canvas.bind("<Leave>", lambda _: self.set_hover(None))
+        self.zoom = 1.0
+        self.base_size = None
+        self.scroll_remainder = (0.0, 0.0)
+        self.dragging = False
+        self.canvas.bind("<Control-MouseWheel>", self.zoom_at_pointer)
+        if self.tk.call("tk", "windowingsystem") == "x11":
+            self.canvas.bind("<Control-Button-4>", self.zoom_at_pointer)
+            self.canvas.bind("<Control-Button-5>", self.zoom_at_pointer)
+        for button in (2, 3):
+            self.canvas.bind(f"<ButtonPress-{button}>", self.start_pan)
+            self.canvas.bind(f"<B{button}-Motion>", self.pan)
+            self.canvas.bind(f"<ButtonRelease-{button}>", self.end_pan)
         self.hovered = None
         self.hint = tk.StringVar(value=self.node_legend)
         ttk.Label(self, textvariable=self.hint, justify="left", anchor="w",
@@ -49,13 +61,92 @@ class NetworkView(ttk.Frame):
         self.frame = None
         self.lines = {}
 
-    node_legend = "Hexágono (S) · Fuente      Círculo · Intermedio      Cuadrado (T) · Sumidero\nSeñala un nodo o una tubería para consultar el instante visible."
+    node_legend = ("Hexágono (S) · Fuente      Círculo · Intermedio      Cuadrado (T) · Sumidero\n"
+                   "Ctrl + rueda para zoom · Arrastra con el botón central o derecho para mover la vista.")
 
     def on_hover(self, event):
         current = self.canvas.find_withtag("current")
         target = self.targets.get(current[0]) if current else None
         if target != self.hovered:
             self.set_hover(target)
+
+    def start_pan(self, event):
+        self.dragging = True
+        self.set_hover(None)
+        self.canvas.configure(cursor="fleur")
+        self.canvas.scan_mark(event.x, event.y)
+        return "break"
+
+    def pan(self, event):
+        if self.dragging:
+            self.canvas.scan_dragto(event.x, event.y, gain=1)
+        return "break"
+
+    def end_pan(self, event):
+        self.dragging = False
+        self.canvas.configure(cursor="")
+        self.on_hover(event)
+        return "break"
+
+    def zoom_at_pointer(self, event):
+        c = self.canvas
+        steps = {4: 1, 5: -1}.get(event.num)
+        if steps is None:
+            delta = event.delta
+            if not delta:
+                return "break"
+            steps = (1 if delta > 0 else -1) * min(8, max(1, abs(delta) // 120))
+        new_zoom = max(0.5, min(3.0, self.zoom * 1.2**steps))
+        if self.base_size and new_zoom != self.zoom:
+            factor = new_zoom / self.zoom
+            # Mantener bajo el cursor el mismo punto del esquema tras cambiar de escala.
+            rx, ry = self.scroll_remainder
+            left = (c.canvasx(event.x) + rx) * factor - event.x
+            top = (c.canvasy(event.y) + ry) * factor - event.y
+            self.zoom = new_zoom
+            self.scale_items(factor)
+            self.position_view(left, top)
+        return "break"
+
+    def position_view(self, left, top):
+        c = self.canvas
+        w, h = self.base_size
+        # Incluir la ventana visible permite conservar el ancla incluso al alejar.
+        width, height = c.winfo_width(), c.winfo_height()
+        # Tk desplaza el visor por píxeles enteros. Conservar la fracción evita
+        # que el punto bajo el puntero derive durante una secuencia de giros.
+        x, y = round(left), round(top)
+        self.scroll_remainder = (left - x, top - y)
+        x0, y0 = min(-width // 2, x), min(-height // 2, y)
+        x1 = max(round(w * self.zoom + width / 2), x + width)
+        y1 = max(round(h * self.zoom + height / 2), y + height)
+        c.configure(scrollregion=(x0, y0, x1, y1))
+        c.xview_moveto((x - x0) / (x1 - x0))
+        c.yview_moveto((y - y0) / (y1 - y0))
+
+    @property
+    def label_font(self):
+        return ("TkDefaultFont", -max(7, round(10 * self.zoom)))
+
+    def scale_items(self, factor):
+        c = self.canvas
+        c.scale("all", 0, 0, factor, factor)
+        for tag in ("node_id", "pipe_id"):
+            c.itemconfigure(tag, font=self.label_font)
+        c.itemconfigure("pipe_line", width=3 * self.zoom,
+                        arrowshape=tuple(n * self.zoom for n in (8, 10, 3)))
+        c.itemconfigure(self.halo, width=8 * self.zoom)
+        if self.frame:
+            self.paint(self.frame, self.selected)
+
+    def reset_view(self):
+        if self.base_size:
+            factor = 1 / self.zoom
+            self.zoom = 1.0
+            self.scale_items(factor)
+            w, h = self.base_size
+            self.position_view((w - self.canvas.winfo_width()) / 2,
+                               (h - self.canvas.winfo_height()) / 2)
 
     def set_hover(self, target):
         self.hovered = target
@@ -89,6 +180,8 @@ class NetworkView(ttk.Frame):
     def load(self, data):
         self.data = data
         self.frame = None
+        self.zoom = 1.0
+        self.base_size = None
         self.incident = {node: [] for node in data.graph.nodes}
         for _, pipe in data.graph.pipes.items():
             self.incident[pipe.start].append(pipe)
@@ -135,7 +228,8 @@ class NetworkView(ttk.Frame):
                 for column, node in enumerate(layer):
                     pos[node] = (MARGIN + (column + .5) * (w - 2*MARGIN) / len(layer),
                                  MARGIN + (row + .5) * (h - 2*MARGIN) / len(self.levels))
-        c.configure(scrollregion=(0, 0, w, h))
+        left, top = (c.canvasx(0), c.canvasy(0)) if self.base_size else (0, 0)
+        self.base_size = w, h
         markers = {node: "(S)" for node in self.data.sources}
         markers.update({node: "(T)" for node in self.data.sinks})
         radii = {node: 15 if node in markers else 11 for node in pos}
@@ -148,7 +242,7 @@ class NetworkView(ttk.Frame):
             dx, dy = (u-x)/length, (v-y)/length
             tail, tip = radii[pipe.start] + 1, radii[pipe.end] + 1
             line = c.create_line(x+tail*dx, y+tail*dy, u-tip*dx, v-tip*dy,
-                                 arrow="last", width=3, fill="#39834d")
+                                 arrow="last", width=3, fill="#39834d", tags=("pipe_line",))
             self.lines[key] = line
             self.targets[line] = ("pipe", key)
             c.tag_bind(line, "<Button-1>", lambda _, k=key: self.select(k))
@@ -185,8 +279,8 @@ class NetworkView(ttk.Frame):
             self.targets[label] = ("pipe", key)
             self.pipe_ids[key] = label
             c.tag_bind(label, "<Button-1>", lambda _, k=key: self.select(k))
-        if self.frame:
-            self.paint(self.frame, self.selected)
+        self.scale_items(self.zoom)
+        self.position_view(left, top)
 
     def pipe_label(self, key, start, end, width, height, occupied):
         """Sitúa el ID junto al tramo usando los límites reales de los textos de Tk."""
@@ -227,12 +321,12 @@ class NetworkView(ttk.Frame):
 
     def paint(self, frame, selected):
         if self.frame and self.selected != selected:
-            self.canvas.itemconfigure(self.pipe_ids[self.selected], font=("TkDefaultFont", -10))
+            self.canvas.itemconfigure(self.pipe_ids[self.selected], font=self.label_font)
         self.frame, self.selected = frame, selected
-        self.canvas.itemconfigure(self.pipe_ids[selected], font=("TkDefaultFont", -10, "underline"))
+        self.canvas.itemconfigure(self.pipe_ids[selected], font=(*self.label_font, "underline"))
         self.canvas.coords(self.halo, *self.canvas.coords(self.lines[selected]))
         self.canvas.itemconfigure(self.halo, state="disabled")
         for key, line in self.lines.items():
             self.canvas.itemconfigure(line, fill=category(frame.states[key].utilization)[1],
-                                      width=5 if key == selected else 3)
+                                      width=(5 if key == selected else 3) * self.zoom)
         self.update_hint()
