@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="es">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Sustentación · Ciudad Bicentenario</title>
+<style>
+*{box-sizing:border-box}body{margin:0;color:#142e3b;font:1.1rem/1.55 system-ui,sans-serif;background:#e5ebed}
+main{max-width:1120px;margin:auto}section{margin:1rem 0;padding:clamp(1rem,4vw,3rem);background:white;border-top:6px solid #286779}
+h1,h2{line-height:1.15}h1{font-size:2.6rem}h2{font-size:1.9rem}figure{margin:1rem 0}img{width:100%;max-height:62vh;object-fit:contain;object-position:left}
+figcaption{font-size:.95rem;color:#405864}table{border-collapse:collapse}td,th{padding:.4rem .9rem;border-bottom:1px solid #ccd6d9;text-align:left}
+@media print{@page{size:landscape;margin:1cm}body{background:white}section{break-after:page;margin:0;padding:1rem}img{max-height:125mm}section:last-child{break-after:auto}}
+</style>
+<main>
+<section><h1>Simulación de la red de Ciudad Bicentenario</h1>
+<p>Proyecto final de Estructuras de Datos · Cartagena de Indias</p>
+<h2>¿Cuándo llega el agua a Punta Canoa y cuánto queda en la red?</h2>
+<p>Seguimos la lluvia desde ocho fuentes hasta el sumidero 31 a través de 46 nodos y 59 tuberías. La topología y las capacidades proceden del libro docente.</p>
+</section>
+<section><h2>Del Excel al grafo dirigido</h2>
+<p>La tabla hash recupera cada nodo o tubería por ID. La lista de adyacencia conserva las salidas. BFS emplea una cola y DFS una pila. Los predecesores permiten reconstruir el camino hasta 31.</p>
+<figure><img src="evidencias/01_red_inicial.png" alt="Interfaz con la red dirigida y el inspector"><figcaption>Demostración: cargar el XLSX y consultar el nodo 7 para localizar sus dos salidas y un camino al sumidero.</figcaption></figure>
+</section>
+<section><h2>Cómo se mueve un aporte de lluvia</h2>
+<ol><li>Generar Q = 0,00278 × C × I × A. Las 388 ha se dividen en 48,5 ha por fuente por recomendación del docente.</li>
+<li>En cada bifurcación, repartir según las capacidades de las salidas. El área circular y Qmáx determinan la velocidad de referencia.</li>
+<li>Admitir el volumen y poner su llegada en cola para el primer cierre que alcance L/V.</li>
+<li>Limitar la salida del agua madura por Qmáx × Δt. Conservar el remanente y guardar el estado en la lista enlazada.</li></ol>
+<p><strong>Balance verificable en cada intervalo</strong><br>Aporte acumulado = descarga acumulada + volumen en tránsito + volumen retenido.</p>
+</section>
+<section><h2>P43 a los 720 segundos</h2>
+<figure><img src="evidencias/02_inspeccion_historica.png" alt="Consulta histórica del tramo P43 con entrada, salida y excedente"><figcaption>Con lluvia ligera ingresan 1,011225 m³/s. Salen aproximadamente 1,779 m³ durante el intervalo y quedan retenidos 117,788 m³.</figcaption></figure>
+<p>Demostración: iniciar, pausar, consultar este instante y reanudar. El color corresponde a la utilización de entrada.</p></section>
+<section><h2>Efecto de la intensidad de lluvia</h2>
+<figure><img src="evidencias/03_comparacion.png" alt="Comparación de las corridas ligera y extrema"><figcaption>Con una hora de lluvia y cuatro de observación, la descarga acumulada coincide en ambas corridas. La lluvia extrema deja 286 671,547 m³ retenidos.</figcaption></figure>
+<p>Demostración: comparar los dos escenarios y exportar el reporte de intervalos. Revisar el tiempo, el ID, la entrada, el porcentaje y la descarga de una tubería.</p></section>
+<section><h2>Qué podemos sostener con estas pruebas</h2>
+<p>Las pruebas comprueban el grafo contra el Excel, el aporte de cada fuente, los recorridos, los tiempos de llegada, las fronteras de color, la retención, el balance local y global y la repetibilidad.</p>
+<p>La velocidad constante, la lluvia uniforme y el almacenamiento simplificado delimitan la interpretación académica. El porcentaje representa la exigencia de entrada respecto de Qmáx. Para estimar profundidad o desbordamiento físico se necesitarían datos y un modelo hidráulico adicionales.</p>
+<p>El documento técnico incluye los cinco escenarios, las ocho validaciones de la guía y la referencia conceptual a EPA SWMM. <a href="documento_tecnico.md">Documento técnico</a></p>
+</section></main></html>

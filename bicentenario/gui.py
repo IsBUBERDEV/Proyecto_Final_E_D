@@ -1,0 +1,277 @@
+"""Interfaz de escritorio para inspección, simulación, comparación e historial."""
+import json
+import tkinter as tk
+from tkinter import ttk, filedialog, messagebox
+from zipfile import BadZipFile
+from xml.etree.ElementTree import ParseError
+import csv
+from openpyxl.utils.exceptions import InvalidFileException
+from .data import DEFAULT_DATA, load
+from .simulation import Options, Simulation, SCALE, category
+from .report import export, fmt, summary
+from .view import NetworkView
+
+
+def table(parent, labels, widths, height=10):
+    box = ttk.Frame(parent)
+    box.pack(fill="both", expand=True)
+    tree = ttk.Treeview(box, columns=list(range(len(labels))), show="headings", height=height)
+    for i, (label, width) in enumerate(zip(labels, widths)):
+        tree.heading(i, text=label)
+        tree.column(i, width=width, minwidth=50, anchor="center")
+    bar = ttk.Scrollbar(box, command=tree.yview)
+    tree.configure(yscrollcommand=bar.set)
+    bar.pack(side="right", fill="y")
+    tree.pack(fill="both", expand=True)
+    return tree
+
+
+class App(ttk.Frame):
+    def __init__(self, root):
+        super().__init__(root, padding=8)
+        root.title("Ciudad Bicentenario · Simulación de alcantarillado")
+        root.geometry("1230x830")
+        self.pack(fill="both", expand=True)
+        self.timer = None
+        self.run = None
+        self.archived = []
+        self.editors = {}
+        self.selected = tk.StringVar()
+        self.scenario = tk.StringVar()
+        self.times = [tk.StringVar(value=s) for s in ("14400", "60", "3600")]
+        self.factor = tk.StringVar(value="1")
+        self.clock = tk.StringVar()
+        self.status = tk.StringVar()
+        self.details = tk.StringVar()
+        self.query = tk.StringVar()
+        top = ttk.Frame(self)
+        top.pack(fill="x")
+        for label, action in (("Abrir XLSX", lambda: self.open_data(False)),
+                              ("Abrir carpeta CSV", lambda: self.open_data(True)),
+                              ("Exportar reporte", self.save)):
+            ttk.Button(top, text=label, command=action).pack(side="left", padx=2)
+        ttk.Label(top, textvariable=self.clock).pack(side="right")
+        controls = ttk.Frame(self, padding=(0, 6))
+        controls.pack(fill="x")
+        self.scenarios = ttk.Combobox(controls, textvariable=self.scenario, state="readonly", width=28)
+        self.scenarios.pack(side="left")
+        for label, var in zip(("Duración (s)", "Paso (s)", "Lluvia (s)"), self.times):
+            ttk.Label(controls, text=label).pack(side="left", padx=(8, 2))
+            ttk.Entry(controls, textvariable=var, width=7).pack(side="left")
+        for label, action in (("Iniciar", self.start), ("Pausar", self.pause), ("Reanudar", self.resume)):
+            ttk.Button(controls, text=label, command=action).pack(side="left", padx=2)
+        tabs = ttk.Notebook(self)
+        tabs.pack(fill="both", expand=True)
+        network, settings, compare = (ttk.Frame(tabs, padding=6) for _ in range(3))
+        for page, label in ((network, "Red e inspección"), (settings, "Supuestos configurables"),
+                            (compare, "Resultados y comparación")):
+            tabs.add(page, text=label)
+        legend = ttk.Frame(network)
+        legend.pack(fill="x")
+        for _, color, state, limits in SCALE:
+            tk.Label(legend, text="●", fg=color).pack(side="left")
+            ttk.Label(legend, text=f"{limits} {state}").pack(side="left", padx=(0, 5))
+        timeline = ttk.Frame(network)
+        timeline.pack(fill="x")
+        ttk.Label(timeline, text="Consultar instante").pack(side="left")
+        self.slider = tk.Scale(timeline, from_=0, to=0, orient="horizontal", showvalue=False,
+                               command=self.seek, resolution=1)
+        self.slider.pack(side="left", fill="x", expand=True)
+        panes = ttk.Panedwindow(network, orient="horizontal")
+        panes.pack(fill="both", expand=True)
+        self.view = NetworkView(panes, self.select)
+        side = ttk.Frame(panes, padding=(8, 0))
+        panes.add(self.view, weight=3)
+        panes.add(side, weight=1)
+        search = ttk.Frame(side)
+        search.pack(fill="x")
+        ttk.Entry(search, textvariable=self.query, width=10).pack(side="left")
+        ttk.Button(search, text="Consultar ID", command=self.lookup).pack(side="left")
+        self.pipebox = ttk.Combobox(side, textvariable=self.selected, state="readonly")
+        self.pipebox.pack(fill="x", pady=4)
+        self.pipebox.bind("<<ComboboxSelected>>", lambda _: self.refresh())
+        ttk.Label(side, textvariable=self.details, justify="left").pack(anchor="w", pady=4)
+        ttk.Label(side, text="Tuberías por utilización de entrada").pack(anchor="w")
+        self.ranking = table(side, ("ID", "Entrada m³/s", "O (%)", "Estado"), (54, 85, 66, 158))
+        self.ranking.bind("<Double-1>", self.from_table)
+        ttk.Label(network, textvariable=self.status, wraplength=1100).pack(anchor="w", pady=4)
+        for title, key in (
+            ("S1 · Recomendación oficial del docente: 388 ha / 8 = 48,5 ha por fuente (12,5 %). Pesos por ID. Ejemplo de valor: 0.125.", "source_weights"),
+            ("S3 · V = Qmáx / área circular (m/s). Velocidades alternativas por ID de tubería. Ejemplo: {\"P1\": 1.2}.", "speeds"),
+            ("S5 · Salidas proporcionales a Qmáx. Para cambiar un nodo, indicar todas sus tuberías y pesos, cuya suma sea 1.", "outlet_weights")):
+            ttk.Label(settings, text=title, wraplength=980).pack(anchor="w", pady=(8, 2))
+            editor = tk.Text(settings, height=3, width=76)
+            editor.insert("1.0", "{}")
+            editor.pack(fill="x")
+            self.editors[key] = editor
+        ttk.Label(settings, text="S6 · Tras el tránsito se almacena todo excedente en la tubería. Factor de descarga × Qmáx (0 < factor ≤ 1). El volumen se conserva.").pack(anchor="w", pady=7)
+        ttk.Entry(settings, textvariable=self.factor, width=10).pack(anchor="w")
+        ttk.Label(settings, text='Los campos aceptan objetos JSON. {} usa los valores del modelo académico. Ejemplo S5 para esta red: {"7": {"P10": 0.4, "P15": 0.6}}. Los ajustes se aplican al iniciar una corrida.', wraplength=900).pack(anchor="w", pady=8)
+        ttk.Button(compare, text="Actualizar comparación", command=self.compare).pack(anchor="w")
+        self.results = table(compare, ("Corrida / escenario", "Tiempo / paso / lluvia (s)", "Máx. O (%)", "ID / instante (s)", "IDs >100 %", "Descarga acum. (m³)", "Retenido (m³)"),
+                             (160, 175, 98, 125, 95, 155, 105))
+        self.comparison_info = tk.StringVar()
+        ttk.Label(compare, textvariable=self.comparison_info, wraplength=1080).pack(anchor="w")
+        self.results.bind("<<TreeviewSelect>>", self.compare_info)
+        tabs.bind("<<NotebookTabChanged>>", lambda _: self.compare() if tabs.select() == str(compare) else None)
+        self.install(load(DEFAULT_DATA))
+        root.protocol("WM_DELETE_WINDOW", lambda: (self.pause(), root.destroy()))
+
+    def install(self, data):
+        self.pause()
+        self.data = data
+        self.run = None
+        self.archived.clear()
+        self.results.delete(*self.results.get_children())
+        self.comparison_info.set("")
+        for editor in self.editors.values():
+            editor.delete("1.0", "end")
+            editor.insert("1.0", "{}")
+        self.factor.set("1")
+        self.names = {f"{k} · {cond} · {fmt(i)} mm/h": k for k, (i, cond) in data.scenarios.items()}
+        self.scenarios["values"] = tuple(self.names)
+        self.scenarios.current(0)
+        keys = sorted(data.graph.pipes)
+        self.pipebox["values"] = keys
+        self.selected.set(keys[0])
+        self.view.load(data)
+        self.run = Simulation(data, self.names[self.scenario.get()])
+        self.show_latest()
+
+    def open_data(self, directory):
+        path = filedialog.askdirectory() if directory else filedialog.askopenfilename(filetypes=[("Excel", "*.xlsx")])
+        if path:
+            try:
+                data = load(path)
+            except (ValueError, OSError, BadZipFile, InvalidFileException, KeyError, csv.Error, ParseError) as exc:
+                messagebox.showerror("Error de carga", str(exc))
+                return
+            self.install(data)
+
+    def start(self):
+        try:
+            values = {k: json.loads(e.get("1.0", "end"), parse_float=str) for k, e in self.editors.items()}
+            if any(not isinstance(v, dict) for v in values.values()) or any(
+                    not isinstance(v, dict) for v in values["outlet_weights"].values()):
+                raise ValueError("Indica objetos JSON con pesos o velocidades por ID")
+            options = Options(*(int(v.get()) for v in self.times), **values, discharge_factor=self.factor.get())
+            new_run = Simulation(self.data, self.names[self.scenario.get()], options)
+        except (ValueError, KeyError, TypeError) as exc:
+            messagebox.showerror("Configuración inválida", str(exc))
+            return
+        self.pause()
+        if self.run.current.time:
+            self.archived.append(self.run)
+        self.run = new_run
+        self.show_latest()
+        self.resume()
+
+    def pause(self):
+        if self.timer is not None:
+            self.after_cancel(self.timer)
+            self.timer = None
+
+    def resume(self):
+        if self.timer is None and self.run.current.time < self.run.options.duration:
+            self.show_latest()
+            self.timer = self.after(100, self.tick)
+
+    def tick(self):
+        self.timer = None
+        self.run.step()
+        self.show_latest()
+        if self.run.current.time < self.run.options.duration:
+            self.timer = self.after(100, self.tick)
+
+    def show_latest(self):
+        index = len(self.run.history) - 1
+        self.slider.configure(to=index)
+        self.slider.set(index)
+        self.refresh()
+
+    def seek(self, index):
+        if self.run and int(float(index)) != len(self.run.history)-1:
+            self.pause()
+        self.refresh()
+
+    def refresh(self):
+        if self.run is None:
+            return
+        index = int(self.slider.get())
+        f = self.run.current
+        if index != len(self.run.history)-1:
+            f = next((value for i, value in enumerate(self.run.history) if i == index), f)
+        key = self.selected.get()
+        p = self.data.graph.pipes[key]
+        s = f.states[key]
+        self.clock.set(f"Escenario {self.run.scenario}   ·   Vista {f.time} s   ·   Simulado {self.run.current.time} s")
+        self.details.set(f"{p.id}   {p.start} → {p.end}    ·    t = {f.time} s\n"
+                         f"L {fmt(p.length)} m    Ø {fmt(p.diameter)} m ({fmt(p.inches)} in)\n"
+                         f"S {fmt(p.slope)} m/m    n {fmt(p.roughness)}    Qmáx {fmt(p.capacity,8)} m³/s\n"
+                         f"V {fmt(self.run.speeds[key])} m/s    Tránsito {fmt(self.run.channels[key].travel,2)} s\n\n"
+                         f"Entrada   {fmt(s.incoming)} m³/s    O = {fmt(s.utilization,3)} %\n"
+                         f"{category(s.utilization)[2]}\n"
+                         f"Salida tras tránsito   {fmt(s.outgoing)} m³/s\n"
+                         f"Volumen de salida del intervalo   {fmt(s.released)} m³\n"
+                         f"Volumen retenido   {fmt(s.retained)} m³\nVolumen en tránsito   {fmt(s.transit)} m³")
+        self.view.paint(f, key)
+        self.ranking.delete(*self.ranking.get_children())
+        for k in f.ranked():
+            state = f.states[k]
+            self.ranking.insert("", "end", iid=k, values=(k, fmt(state.incoming), fmt(state.utilization,2), category(state.utilization)[2]))
+        self.status.set(f"Balance en t = {f.time} s (m³)    Aportado {fmt(f.supplied)}   ·   Descargado {fmt(f.discharged)}   ·   En tránsito {fmt(f.transit)}   ·   Retenido {fmt(f.retained)}   |   Descarga en sumidero {fmt(f.sink_flow)} m³/s")
+
+    def select(self, key):
+        self.selected.set(key)
+        self.refresh()
+
+    def from_table(self, event):
+        key = self.ranking.identify_row(event.y)
+        if key:
+            self.select(key)
+
+    def lookup(self):
+        key = self.query.get().strip()
+        graph = self.data.graph
+        if key in graph.pipes:
+            self.select(key)
+        elif key in graph.nodes:
+            outputs = ", ".join(p.id for p in graph.nodes[key]) or "ninguna"
+            route = next((graph.path(key, sink) for sink in self.data.sinks if sink in graph.bfs(key)), [])
+            messagebox.showinfo(f"Nodo {key}", f"Salidas: {outputs}\nCamino a descarga: {' → '.join(route)}\n"
+                                f"BFS: {', '.join(graph.bfs(key))}\nDFS: {', '.join(graph.dfs(key))}")
+        else:
+            messagebox.showinfo("Consulta por ID", f"ID desconocido: {key}")
+
+    def compare(self):
+        if self.run is None:
+            return
+        self.results.delete(*self.results.get_children())
+        for index, r in enumerate([*self.archived, self.run]):
+            peak, key, time, count = summary(r)
+            f = r.current
+            self.results.insert("", "end", iid=str(index), values=(f"{index+1} · {r.scenario}",
+                                f"{f.time} / {r.options.interval} / {r.options.rainfall}",
+                                fmt(peak,2), f"{key} / {time}", count, fmt(f.discharged), fmt(f.retained)))
+
+    def compare_info(self, _):
+        ids = self.results.selection()
+        if ids:
+            r = [*self.archived, self.run][int(ids[0])]
+            self.comparison_info.set(f"Duración prevista {r.options.duration} s. Factor S6 {r.factor}. "
+                f"Pesos S1 {r.options.source_weights or 'equitativos'}. Velocidades S3 {r.options.speeds or 'Qmáx/área'}. "
+                f"Salidas S5 {r.options.outlet_weights or 'proporcionales a Qmáx'}.")
+
+    def save(self):
+        path = filedialog.asksaveasfilename(defaultextension=".csv", filetypes=[("Reporte CSV", "*.csv")])
+        if path:
+            try:
+                export(self.run, path)
+            except OSError as exc:
+                messagebox.showerror("Exportación", str(exc))
+
+
+def launch():
+    root = tk.Tk()
+    App(root)
+    root.mainloop()
