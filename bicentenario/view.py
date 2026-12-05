@@ -4,6 +4,7 @@ import tkinter as tk
 from tkinter import ttk
 import networkx as nx
 from .simulation import category
+from .report import fmt
 
 
 # Coordenadas del esquema docente, con origen en la esquina superior izquierda.
@@ -38,13 +39,61 @@ class NetworkView(ttk.Frame):
         self.columnconfigure(0, weight=1)
         self.rowconfigure(0, weight=1)
         self.canvas.bind("<Configure>", lambda _: self.draw())
+        self.canvas.bind("<Motion>", self.on_hover)
+        self.canvas.bind("<Leave>", lambda _: self.set_hover(None))
+        self.hovered = None
+        self.hint = tk.StringVar(value=self.node_legend)
+        ttk.Label(self, textvariable=self.hint, justify="left", anchor="w",
+                  padding=(4, 2)).grid(row=2, column=0, columnspan=2, sticky="ew")
         self.data = None
         self.frame = None
         self.lines = {}
 
+    node_legend = "Hexágono (S) · Fuente      Círculo · Intermedio      Cuadrado (T) · Sumidero\nSeñala un nodo o una tubería para consultar el instante visible."
+
+    def on_hover(self, event):
+        current = self.canvas.find_withtag("current")
+        target = self.targets.get(current[0]) if current else None
+        if target != self.hovered:
+            self.set_hover(target)
+
+    def set_hover(self, target):
+        self.hovered = target
+        self.canvas.configure(cursor="hand2" if target and target[0] == "pipe" else "")
+        self.update_hint()
+
+    def update_hint(self):
+        if not self.hovered or self.frame is None:
+            self.hint.set(self.node_legend)
+            return
+        kind, key = self.hovered
+        frame = self.frame
+        if kind == "node":
+            node = key
+            role = "Fuente" if node in self.data.sources else "Intermedio"
+            if node in self.data.sinks:
+                role = "Sumidero"
+            connected = self.incident[node]
+            received = sum(frame.states[p.id].outgoing for p in connected if p.end == node)
+            key = max(connected, key=lambda p: frame.states[p.id].utilization).id
+            heading = f"{role} {node} · Recibido por tuberías {fmt(received)} m³/s · t = {frame.time} s"
+            prefix = "Tramo de mayor O"
+        else:
+            heading = f"Tubería {key} · t = {frame.time} s"
+            prefix = "Tramo"
+        pipe = self.data.graph.pipes[key]
+        state = frame.states[key]
+        self.hint.set(f"{heading}\n{prefix} {key} ({pipe.start} → {pipe.end}) · Entrada {fmt(state.incoming)} m³/s"
+                      f" · O {fmt(state.utilization, 2)} % · {category(state.utilization)[2]}")
+
     def load(self, data):
         self.data = data
         self.frame = None
+        self.incident = {node: [] for node in data.graph.nodes}
+        for _, pipe in data.graph.pipes.items():
+            self.incident[pipe.start].append(pipe)
+            if pipe.end != pipe.start:
+                self.incident[pipe.end].append(pipe)
         self.uses_annex = set(data.graph.nodes) == ANEXO2_POS.keys()
         if self.uses_annex:
             self.draw()
@@ -71,6 +120,8 @@ class NetworkView(ttk.Frame):
             return
         c = self.canvas
         c.delete("all")
+        self.targets = {}
+        self.set_hover(None)
         if self.uses_annex:
             # El área desplazable conserva la legibilidad en ventanas pequeñas.
             w, h = max(c.winfo_width(), 740), max(c.winfo_height(), 630)
@@ -89,6 +140,7 @@ class NetworkView(ttk.Frame):
         markers.update({node: "(T)" for node in self.data.sinks})
         radii = {node: 15 if node in markers else 11 for node in pos}
         self.lines = {}
+        self.halo = c.create_line(0, 0, 0, 0, width=8, fill="#1f3249", state="hidden")
         for key, pipe in self.data.graph.pipes.items():
             x, y = pos[pipe.start]
             u, v = pos[pipe.end]
@@ -98,6 +150,7 @@ class NetworkView(ttk.Frame):
             line = c.create_line(x+tail*dx, y+tail*dy, u-tip*dx, v-tip*dy,
                                  arrow="last", width=3, fill="#39834d")
             self.lines[key] = line
+            self.targets[line] = ("pipe", key)
             c.tag_bind(line, "<Button-1>", lambda _, k=key: self.select(k))
         for node, (x, y) in pos.items():
             fill = "#164e63" if node in self.data.sources else "#263850"
@@ -105,9 +158,18 @@ class NetworkView(ttk.Frame):
                 fill = "#6c356f"
             radius = radii[node]
             label = f"{node}\n{markers[node]}" if node in markers else node
-            c.create_oval(x-radius, y-radius, x+radius, y+radius, fill=fill, outline="white")
-            c.create_text(x, y, text=label, font=("TkDefaultFont", -10), justify="center",
-                          fill="white", tags=("node_id",))
+            bounds = (x-radius, y-radius, x+radius, y+radius)
+            if node in self.data.sinks:
+                symbol = c.create_rectangle(*bounds, fill=fill, outline="white")
+            elif node in self.data.sources:
+                symbol = c.create_polygon(x-radius, y, x-10, y-radius, x+10, y-radius,
+                                          x+radius, y, x+10, y+radius, x-10, y+radius,
+                                          fill=fill, outline="white")
+            else:
+                symbol = c.create_oval(*bounds, fill=fill, outline="white")
+            caption = c.create_text(x, y, text=label, font=("TkDefaultFont", -10), justify="center",
+                                    fill="white", tags=("node_id",))
+            self.targets[symbol] = self.targets[caption] = ("node", node)
         # Reservar primero el espacio de los tramos cortos, con menos sitios libres.
         def span(entry):
             _, pipe = entry
@@ -116,9 +178,12 @@ class NetworkView(ttk.Frame):
             return hypot(u-x, v-y)
 
         occupied = [c.bbox(item) for item in c.find_withtag("node_id")]
+        self.pipe_ids = {}
         for key, pipe in sorted(self.data.graph.pipes.items(), key=span):
             label = self.pipe_label(key, pos[pipe.start], pos[pipe.end], w, h, occupied)
             occupied.append(c.bbox(label))
+            self.targets[label] = ("pipe", key)
+            self.pipe_ids[key] = label
             c.tag_bind(label, "<Button-1>", lambda _, k=key: self.select(k))
         if self.frame:
             self.paint(self.frame, self.selected)
@@ -161,7 +226,13 @@ class NetworkView(ttk.Frame):
         return label
 
     def paint(self, frame, selected):
+        if self.frame and self.selected != selected:
+            self.canvas.itemconfigure(self.pipe_ids[self.selected], font=("TkDefaultFont", -10))
         self.frame, self.selected = frame, selected
+        self.canvas.itemconfigure(self.pipe_ids[selected], font=("TkDefaultFont", -10, "underline"))
+        self.canvas.coords(self.halo, *self.canvas.coords(self.lines[selected]))
+        self.canvas.itemconfigure(self.halo, state="disabled")
         for key, line in self.lines.items():
             self.canvas.itemconfigure(line, fill=category(frame.states[key].utilization)[1],
                                       width=5 if key == selected else 3)
+        self.update_hint()

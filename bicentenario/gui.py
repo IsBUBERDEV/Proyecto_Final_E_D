@@ -42,7 +42,9 @@ class App(ttk.Frame):
         self.factor = tk.StringVar(value="1")
         self.clock = tk.StringVar()
         self.status = tk.StringVar()
+        self.properties = tk.StringVar()
         self.details = tk.StringVar()
+        self.displayed_frame = None
         self.query = tk.StringVar()
         top = ttk.Frame(self)
         top.pack(fill="x")
@@ -77,6 +79,11 @@ class App(ttk.Frame):
         self.slider = tk.Scale(timeline, from_=0, to=0, orient="horizontal", showvalue=False,
                                command=self.seek, resolution=1)
         self.slider.pack(side="left", fill="x", expand=True)
+        self.back = ttk.Button(timeline, text="-1 paso", command=lambda: self.navigate(-1))
+        self.forward = ttk.Button(timeline, text="+1 paso", command=lambda: self.navigate(1))
+        for button in (self.back, self.forward):
+            button.pack(side="left", padx=2)
+        ttk.Button(timeline, text="Pico O %", command=self.show_peak).pack(side="left", padx=2)
         panes = ttk.Panedwindow(network, orient="horizontal")
         panes.pack(fill="both", expand=True)
         self.view = NetworkView(panes, self.select)
@@ -89,11 +96,16 @@ class App(ttk.Frame):
         ttk.Button(search, text="Consultar ID", command=self.lookup).pack(side="left")
         self.pipebox = ttk.Combobox(side, textvariable=self.selected, state="readonly")
         self.pipebox.pack(fill="x", pady=4)
-        self.pipebox.bind("<<ComboboxSelected>>", lambda _: self.refresh())
-        ttk.Label(side, textvariable=self.details, justify="left").pack(anchor="w", pady=4)
+        self.pipebox.bind("<<ComboboxSelected>>", lambda _: self.select(self.selected.get()))
+        for title, variable in (("Propiedades de la tubería", self.properties),
+                                ("Estado en el instante visible", self.details)):
+            group = ttk.LabelFrame(side, text=title, padding=(8, 3))
+            group.pack(fill="x", pady=(0, 4))
+            ttk.Label(group, textvariable=variable, justify="left").pack(anchor="w")
         ttk.Label(side, text="Tuberías por utilización de entrada").pack(anchor="w")
         self.ranking = table(side, ("ID", "Entrada m³/s", "O (%)", "Estado"), (54, 85, 66, 158))
-        self.ranking.bind("<Double-1>", self.from_table)
+        self.ranking.configure(selectmode="browse")
+        self.ranking.bind("<<TreeviewSelect>>", self.from_table)
         ttk.Label(network, textvariable=self.status, wraplength=1100).pack(anchor="w", pady=4)
         for title, key in (
             ("S1 · Recomendación oficial del docente: 388 ha / 8 = 48,5 ha por fuente (12,5 %). Pesos por ID. Ejemplo de valor: 0.125.", "source_weights"),
@@ -121,6 +133,8 @@ class App(ttk.Frame):
         self.pause()
         self.data = data
         self.run = None
+        self.displayed_frame = None
+        self.ranking.delete(*self.ranking.get_children())
         self.archived.clear()
         self.results.delete(*self.results.get_children())
         self.comparison_info.set("")
@@ -194,6 +208,18 @@ class App(ttk.Frame):
             self.pause()
         self.refresh()
 
+    def navigate(self, offset):
+        self.pause()
+        self.slider.set(int(self.slider.get()) + offset)
+        self.refresh()
+
+    def show_peak(self):
+        self.pause()
+        peak, key, time, _ = summary(self.run)
+        index = next(i for i, frame in enumerate(self.run.history) if frame.time == time)
+        self.slider.set(index)
+        self.select(key if peak else self.selected.get())
+
     def refresh(self):
         if self.run is None:
             return
@@ -205,30 +231,45 @@ class App(ttk.Frame):
         p = self.data.graph.pipes[key]
         s = f.states[key]
         self.clock.set(f"Escenario {self.run.scenario}   ·   Vista {f.time} s   ·   Simulado {self.run.current.time} s")
-        self.details.set(f"{p.id}   {p.start} → {p.end}    ·    t = {f.time} s\n"
+        self.properties.set(f"{p.id}   {p.start} → {p.end}\n"
                          f"L {fmt(p.length)} m    Ø {fmt(p.diameter)} m ({fmt(p.inches)} in)\n"
                          f"S {fmt(p.slope)} m/m    n {fmt(p.roughness)}    Qmáx {fmt(p.capacity,8)} m³/s\n"
-                         f"V {fmt(self.run.speeds[key])} m/s    Tránsito {fmt(self.run.channels[key].travel,2)} s\n\n"
+                         f"V {fmt(self.run.speeds[key])} m/s    Tránsito {fmt(self.run.channels[key].travel,2)} s")
+        self.details.set(f"t = {f.time} s   ·   {category(s.utilization)[2]}\n"
                          f"Entrada   {fmt(s.incoming)} m³/s    O = {fmt(s.utilization,3)} %\n"
-                         f"{category(s.utilization)[2]}\n"
                          f"Salida tras tránsito   {fmt(s.outgoing)} m³/s\n"
                          f"Volumen de salida del intervalo   {fmt(s.released)} m³\n"
                          f"Volumen retenido   {fmt(s.retained)} m³\nVolumen en tránsito   {fmt(s.transit)} m³")
         self.view.paint(f, key)
-        self.ranking.delete(*self.ranking.get_children())
-        for k in f.ranked():
-            state = f.states[k]
-            self.ranking.insert("", "end", iid=k, values=(k, fmt(state.incoming), fmt(state.utilization,2), category(state.utilization)[2]))
+        if self.displayed_frame is not f:
+            keep_visible = self.ranking.exists(key) and self.ranking.bbox(key)
+            for i, k in enumerate(f.ranked()):
+                state = f.states[k]
+                row = (k, fmt(state.incoming), fmt(state.utilization, 2), category(state.utilization)[2])
+                if self.ranking.exists(k):
+                    self.ranking.item(k, values=row)
+                    self.ranking.move(k, "", i)
+                else:
+                    self.ranking.insert("", "end", iid=k, values=row)
+            self.displayed_frame = f
+            if keep_visible:
+                self.ranking.see(key)
+        if self.ranking.selection() != (key,):
+            self.ranking.selection_set(key)
+            self.ranking.focus(key)
+        self.back.state(["disabled" if index == 0 else "!disabled"])
+        self.forward.state(["disabled" if index >= len(self.run.history)-1 else "!disabled"])
         self.status.set(f"Balance en t = {f.time} s (m³)    Aportado {fmt(f.supplied)}   ·   Descargado {fmt(f.discharged)}   ·   En tránsito {fmt(f.transit)}   ·   Retenido {fmt(f.retained)}   |   Descarga en sumidero {fmt(f.sink_flow)} m³/s")
 
     def select(self, key):
         self.selected.set(key)
         self.refresh()
+        self.ranking.see(key)
 
     def from_table(self, event):
-        key = self.ranking.identify_row(event.y)
-        if key:
-            self.select(key)
+        rows = self.ranking.selection()
+        if rows and rows[0] != self.selected.get():
+            self.select(rows[0])
 
     def lookup(self):
         key = self.query.get().strip()
