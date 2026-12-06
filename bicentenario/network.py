@@ -32,7 +32,7 @@ class Graph:
         self.nodes[pipe.start].append(pipe)
         self.pipes[pipe.id] = pipe
 
-    def walk(self, start, depth=False):
+    def walk(self, start, depth=False, end=None):
         if start not in self.nodes:
             raise KeyError(start)
         pending = Stack() if depth else Queue()
@@ -45,6 +45,8 @@ class Graph:
                 continue
             parents[node] = parent
             order.append(node)
+            if node == end:
+                break
             for pipe in self.nodes[node]:
                 if pipe.end not in parents:
                     pending.append((pipe.end, node))
@@ -57,7 +59,11 @@ class Graph:
         return self.walk(start, depth=True)[0]
 
     def path(self, start, end):
-        _, parents = self.walk(start)
+        _, parents = self.walk(start, end=end)
+        return self.reconstruct(parents, end)
+
+    @staticmethod
+    def reconstruct(parents, end):
         if end not in parents:
             return []
         reverse = Stack()

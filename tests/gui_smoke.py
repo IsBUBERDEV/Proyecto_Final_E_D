@@ -10,6 +10,7 @@ from unittest.mock import patch
 from bicentenario.gui import App
 from bicentenario.data import DEFAULT_DATA
 from bicentenario.network import Graph
+from bicentenario.report import fmt
 from bicentenario.view import ANEXO2_POS, MARGIN
 
 
@@ -44,9 +45,12 @@ def check_diagram(view):
 
 def exercise(captures=None):
     root = tk.Tk()
+    errors = []
+    root.report_callback_exception = lambda kind, value, tb: errors.append(value)
     try:
         app = App(root)
         root.update()
+        notebook = next(w for w in app.winfo_children() if isinstance(w, ttk.Notebook))
         def capture(name):
             if captures:
                 from PIL import ImageGrab
@@ -57,12 +61,82 @@ def exercise(captures=None):
                 if shot.convert("L").getextrema()[0] == shot.convert("L").getextrema()[1]:
                     raise RuntimeError("Captura vacía")
                 shot.save(captures / (name + ".png"))
+        def button(label):
+            def descendants(widget):
+                for child in widget.winfo_children():
+                    yield child
+                    yield from descendants(child)
+            return next(w for w in descendants(app) if isinstance(w, ttk.Button) and w.cget("text") == label)
+
+        def check_comparison():
+            run = app.run
+            f = run.current
+            values = app.results.item(str(len(app.archived)), "values")
+            assert values[2:4] == (fmt(run.rain_flow), fmt(f.supplied))
+            peak = max(s.utilization for frame in run.history for s in frame.states.values())
+            overloaded = {k for frame in run.history for k,s in frame.states.items() if s.utilization > 100}
+            assert values[4] == fmt(peak, 2) and int(values[6]) == len(overloaded)
+            key, time = values[5].split(" / ")
+            at_peak = next(frame for frame in run.history if frame.time == int(time))
+            assert at_peak.states[key].utilization == peak
+            assert values[-2:] == (fmt(f.discharged), fmt(f.sink_flow))
+            assert "31" in app.results.heading(7, "text")
+            return values
+
+        # Comparación en vivo, sin pulsar «Actualizar», con las dos rutas de carga.
+        def rainfall_samples():
+            notebook.select(2)
+            root.update()
+            samples = []
+            for scenario in (1, 4):
+                app.scenarios.current(scenario)
+                app.start()
+                app.pause()
+                for _ in range(12):
+                    app.tick()
+                    app.pause()
+                assert app.run.current.discharged > 0
+                samples.append(check_comparison())
+            assert len(app.results.get_children()) == 2
+            return samples
+
+        csv_sample = rainfall_samples()
         with patch("bicentenario.gui.filedialog.askopenfilename", return_value=str(DEFAULT_DATA.parent/"original"/"DataSetBicentenario.xlsx")):
             app.open_data(False)
+            assert rainfall_samples() == csv_sample
+            app.open_data(False)
+        notebook.select(0)
+        root.update()
+        with tempfile.TemporaryDirectory() as tmp:
+            broken = Path(tmp)/"invalido.xlsx"
+            broken.write_bytes(b"archivo incompleto")
+            previous = app.run
+            with patch("bicentenario.gui.filedialog.askopenfilename", return_value=str(broken)), patch("bicentenario.gui.messagebox.showerror") as error:
+                app.open_data(False)
+                error.assert_called_once()
+                assert app.run is previous
         assert len(app.view.lines) == 59
         check_diagram(app.view)
         app.select("P43")
+        assert (app.origin.get(), app.destination.get()) == ("6", "31")
+        button("BFS · amplitud").invoke()
+        assert app.view.route_nodes == set("6 Q O 5 26 24 G 30 29 31".split())
+        assert "6 → Q → O → 5" in app.route_text.get() and "6, Q, R" in app.route_text.get()
         capture("01_red_inicial")
+        button("DFS · profundidad").invoke()
+        assert app.view.route_nodes == set("6 R P 7 M 23 J 24 G 30 29 31".split())
+        assert "6 → R → P → 7" in app.route_text.get()
+        marker = app.view.node_symbols["R"]
+        assert app.view.canvas.itemcget(marker, "outline") != "white"
+        app.origin.set("31")
+        app.destination.set("6")
+        app.traverse(False)
+        assert "Sin camino" in app.route_text.get() and app.view.route_nodes == {"31"}
+        app.origin.set("6")
+        app.destination.set("31")
+        button("Limpiar recorrido").invoke()
+        assert not app.view.route_nodes and not app.route_text.get()
+        assert app.view.canvas.itemcget(marker, "outline") == "white"
         for key in ("2","5"):
             app.scenarios.current(int(key)-1)
             for var, value in zip(app.times, ("14400","60","3600")):
@@ -82,23 +156,48 @@ def exercise(captures=None):
             assert "Capacidad excedida" in app.details.get()
             if key == "2":
                 capture("02_inspeccion_historica")
+                canvas = app.view.canvas
+                canvas.event_generate("<Control-MouseWheel>", x=220, y=210, delta=120)
+                before_pan = canvas.canvasx(0), canvas.canvasy(0)
+                canvas.event_generate("<ButtonPress-3>", x=220, y=210)
+                canvas.event_generate("<B3-Motion>", x=235, y=218)
+                canvas.event_generate("<ButtonRelease-3>", x=235, y=218)
+                assert before_pan != (canvas.canvasx(0), canvas.canvasy(0))
+                app.traverse(True)
+                root.update()
+                origin = (canvas.canvasx(0), canvas.canvasy(0))
+                app.back.invoke()
+                assert app.view.frame.time == 660
+                app.forward.invoke()
+                assert app.view.frame.time == 720
+                button("Pico O %").invoke()
+                assert app.view.frame.time == 60 and app.timer is None
+                assert app.view.zoom > 1 and origin == (canvas.canvasx(0), canvas.canvasy(0))
+                assert "R" in app.view.route_nodes
+                button("100 %").invoke()
+                assert app.view.zoom == 1
+                app.clear_route()
             app.resume()
             app.pause()
             while app.run.current.time < app.run.options.duration:
                 app.run.step()
             app.show_latest()
-        notebook = next(item for item in app.winfo_children() if isinstance(item, ttk.Notebook))
         notebook.select(2)
         root.update()
         app.compare()
         assert len(app.results.get_children()) == 2
+        check_comparison()
+        for run in (*app.archived, app.run):
+            for f in run.history:
+                assert f.supplied == f.discharged + f.transit + f.retained
         capture("03_comparacion")
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder)/"resultado.csv"
             with patch("bicentenario.gui.filedialog.asksaveasfilename", return_value=str(path)):
                 app.save()
             assert path.stat().st_size > 0
-        print("Correctos: XLSX, red, controles, historial, inspector, comparación y exportación.")
+        assert not errors, errors
+        print("Correctos: CSV/XLSX, recorridos, controles, zoom, historial, balance, comparación y exportación.")
     finally:
         root.destroy()
 

@@ -136,6 +136,7 @@ class NetworkView(ttk.Frame):
         c.itemconfigure("pipe_line", width=3 * self.zoom,
                         arrowshape=tuple(n * self.zoom for n in (8, 10, 3)))
         c.itemconfigure(self.halo, width=8 * self.zoom)
+        self.highlight_nodes(self.route_nodes)
         if self.frame:
             self.paint(self.frame, self.selected)
 
@@ -179,6 +180,7 @@ class NetworkView(ttk.Frame):
 
     def load(self, data):
         self.data = data
+        self.route_nodes = set()
         self.frame = None
         self.zoom = 1.0
         self.base_size = None
@@ -246,6 +248,7 @@ class NetworkView(ttk.Frame):
             self.lines[key] = line
             self.targets[line] = ("pipe", key)
             c.tag_bind(line, "<Button-1>", lambda _, k=key: self.select(k))
+        self.node_symbols = {}
         for node, (x, y) in pos.items():
             fill = "#164e63" if node in self.data.sources else "#263850"
             if node in self.data.sinks:
@@ -264,6 +267,7 @@ class NetworkView(ttk.Frame):
             caption = c.create_text(x, y, text=label, font=("TkDefaultFont", -10), justify="center",
                                     fill="white", tags=("node_id",))
             self.targets[symbol] = self.targets[caption] = ("node", node)
+            self.node_symbols[node] = symbol
         # Reservar primero el espacio de los tramos cortos, con menos sitios libres.
         def span(entry):
             _, pipe = entry
@@ -281,6 +285,13 @@ class NetworkView(ttk.Frame):
             c.tag_bind(label, "<Button-1>", lambda _, k=key: self.select(k))
         self.scale_items(self.zoom)
         self.position_view(left, top)
+
+    def highlight_nodes(self, nodes):
+        self.route_nodes = set(nodes)
+        for node, item in self.node_symbols.items():
+            marked = node in self.route_nodes
+            self.canvas.itemconfigure(item, outline="#3978f6" if marked else "white",
+                                      width=max(1, (4 if marked else 1) * self.zoom))
 
     def pipe_label(self, key, start, end, width, height, occupied):
         """Sitúa el ID junto al tramo usando los límites reales de los textos de Tk."""

@@ -7,18 +7,42 @@ def fmt(value, digits=5):
     return f"{float(value):.{digits}f}".rstrip("0").rstrip(".") or "0"
 
 
+class RunSummary:
+    """Actualiza los indicadores leyendo solo los nuevos registros del historial."""
+    def __init__(self, run):
+        self.run = run
+        self.last = None
+        self.peak, self.pipe, self.time = 0, "—", 0
+        self.exceeded = set()
+        self.sink = "31" if "31" in run.data.sinks else run.data.sinks[0]
+        self.inlets = [p.id for _, p in run.data.graph.pipes.items() if p.end == self.sink]
+        self.volume = self.flow = 0
+
+    def update(self):
+        cell = self.last.next if self.last else self.run.history.first
+        while cell:
+            frame = cell.value
+            for key, state in frame.states.items():
+                if state.utilization > self.peak:
+                    self.peak, self.pipe, self.time = state.utilization, key, frame.time
+                if state.utilization > 100:
+                    self.exceeded.add(key)
+            if len(self.run.data.sinks) == 1:
+                self.volume, self.flow = frame.discharged, frame.sink_flow
+            elif self.last:
+                previous = self.last.value
+                rain = (frame.supplied - previous.supplied) * self.run.source_weights.get(self.sink, 0)
+                released = rain + sum(frame.states[key].released for key in self.inlets)
+                self.volume += released
+                self.flow = released / (frame.time - previous.time)
+            self.last = cell
+            cell = cell.next
+
+
 def summary(run):
-    peak = 0
-    peak_pipe = "—"
-    peak_time = 0
-    exceeded = set()
-    for frame in run.history:
-        for key, state in frame.states.items():
-            if state.utilization > peak:
-                peak, peak_pipe, peak_time = state.utilization, key, frame.time
-            if state.utilization > 100:
-                exceeded.add(key)
-    return peak, peak_pipe, peak_time, len(exceeded)
+    stats = RunSummary(run)
+    stats.update()
+    return stats.peak, stats.pipe, stats.time, len(stats.exceeded)
 
 
 def export(run, path):
