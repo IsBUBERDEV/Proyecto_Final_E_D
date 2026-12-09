@@ -1,3 +1,8 @@
+# creado por:
+# Uber Banquez Martinez 6902510040
+# Luifer De Aguas 6902510032
+
+
 """Red dirigida, recorridos, reconstrucción y consulta."""
 from dataclasses import dataclass
 from fractions import Fraction

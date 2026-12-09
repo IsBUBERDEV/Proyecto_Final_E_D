@@ -1,3 +1,8 @@
+# creado por:
+# Uber Banquez Martinez 6902510040
+# Luifer De Aguas 6902510032
+
+
 """Interfaz de escritorio para inspección, simulación, comparación e historial."""
 import json
 import tkinter as tk

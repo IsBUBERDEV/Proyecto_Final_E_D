@@ -1,3 +1,8 @@
+# creado por:
+# Uber Banquez Martinez 6902510040
+# Luifer De Aguas 6902510032
+
+
 """Motor discreto. Caudales en m³/s, volúmenes en m³ y tiempos en segundos."""
 import math
 from dataclasses import dataclass, field

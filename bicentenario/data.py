@@ -1,3 +1,8 @@
+# creado por:
+# Uber Banquez Martinez 6902510040
+# Luifer De Aguas 6902510032
+
+
 """Lectura común y validación de tablas XLSX/CSV. Todas las unidades son SI salvo ha, in y mm/h."""
 import argparse
 import csv

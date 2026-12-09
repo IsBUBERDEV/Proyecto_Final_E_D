@@ -1,3 +1,8 @@
+# creado por:
+# Uber Banquez Martinez 6902510040
+# Luifer De Aguas 6902510032
+
+
 """Diagrama del Anexo 2 y disposición automática para otras redes."""
 from math import hypot
 import tkinter as tk

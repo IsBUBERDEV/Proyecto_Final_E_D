@@ -1,3 +1,8 @@
+# creado por:
+# Uber Banquez Martinez 6902510040
+# Luifer De Aguas 6902510032
+
+
 """Resumen y exportación del historial de una corrida."""
 import csv
 from .simulation import category
